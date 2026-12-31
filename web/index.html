@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-version="@VERSION@" data-live="@LIVE@" data-scope="@SCOPE@">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="session" content="@SESSION@" />
+    <meta name="color-scheme" content="light dark" />
+    <title>SkillShelf · 本地技能管理器</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/pages.css" />
+    <link rel="stylesheet" href="/panels.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="startup">
+      <img src="/mark.svg" width="50" height="50" alt="" /><b>SkillShelf</b
+      ><span>正在读取本机技能和平台设置…</span>
+      <div class="loadline"></div>
+    </div>
+    <div class="layout" hidden>
+      <div id="shade" data-do="menu"></div>
+      <aside id="sidebar" aria-label="主导航"></aside>
+      <main id="main" tabindex="-1"></main>
+      <div id="pending"></div>
+    </div>
+    <dialog id="panel" aria-labelledby="drawer-title"></dialog>
+    <dialog id="modal" aria-labelledby="modal-title"></dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <div id="working" hidden role="status"><span></span></div>
+    <noscript>请打开 JavaScript 后使用 SkillShelf。</noscript>
+  </body>
+</html>
