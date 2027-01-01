@@ -19,7 +19,7 @@ import {
   filteredGroups,
   representative,
   recentFile,
-  usage,
+  evidenceFor,
   issues,
   issueKinds,
   totals,
@@ -37,7 +37,11 @@ import {
   packageState,
   localDay,
   matchesStatus,
+  findings,
 } from './library.js'
+import { healthPage, healthRows, scanned } from './health.js'
+import { evaluationPage } from './evaluation.js'
+import { activityCell, activityScope, lifecyclePage, recentRecord, tokenCell, tokenSummary } from './lifecycle.js'
 import {
   h,
   n,
@@ -58,7 +62,6 @@ import {
   logo,
   tile,
   nameBlock,
-  usageLabel,
   matrixCell,
   pathLine,
   section,
@@ -69,24 +72,29 @@ export const pages = {
   favorites: ['我的收藏', 'Star'],
   rules: ['规则文件', 'FileText'],
   scenes: ['工作场景', 'LayoutGrid'],
-  audit: ['检查与去重', 'ScanSearch'],
+  health: ['Skill 体检', 'ShieldCheck'],
+  evaluation: ['Codex 评测', 'FlaskConical'],
+  audit: ['版本与去重', 'ScanSearch'],
   usage: ['使用分析', 'ChartNoAxesColumn'],
+  lifecycle: ['维护清单', 'ClipboardList'],
   history: ['变更记录', 'History'],
   settings: ['设置', 'Settings'],
 }
 const themeLabel = { system: '跟随系统', light: '浅色', dark: '深色' }
 export function sidebar() {
   const count = issues().length
+  const attention = healthRows('user','',true).filter(r=>r.issues.length).length
   const nav = (key, num) => {
     const [label, icon] = pages[key]
-    return `<button type="button" class="nav-item ${app.page === key ? 'active' : ''}" ${app.page === key ? 'aria-current="page"' : ''}${action('page', key)}>${ico(icon, 18)}<span>${label}</span>${num ? `<small>${num}</small>` : ''}</button>`
+    const active = app.page === key || (key === 'usage' && app.page === 'lifecycle')
+    return `<button type="button" class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}${action('page', key)}>${ico(icon, 18)}<span>${label}</span>${num ? `<small>${num}</small>` : ''}</button>`
   }
   return `<div class="brand">${brand()}${ib('X', '关闭导航', 'menu', null, '', 'mobile')}</div>
     <nav aria-label="技能管理">
       <div class="nav-label">工作空间</div>
       ${nav('library')}${nav('favorites', allSkills().filter((x) => meta(x).favorite).length)}${nav('rules')}
       <div class="nav-label">管理</div>
-      ${nav('scenes')}${nav('audit', count)}${nav('usage')}
+      ${nav('scenes')}${nav('health',attention)}${nav('evaluation')}${nav('audit', count)}${nav('usage')}
     </nav>
     <div class="nav-end">
       ${app.db.demo ? (document.documentElement.dataset.live === '1' ? `<a class="demo-box" href="/">${ico('ArrowLeft', 16)} 返回本机技能库</a>` : badge('独立演示环境', 'warn')) : `<a class="demo-box" href="/demo" target="_blank" rel="noopener">${ico('CirclePlay', 17)} 试用演示库 ${ico('ArrowUpRight', 14)}</a>`}
@@ -135,7 +143,7 @@ const statusMap = {
   on: '已启用',
   off: '已关闭',
   manual: '仅手动',
-  idle: '上次使用超 30 天',
+  idle: '上次记录超 30 天',
   unknown: '暂无记录',
   variants: '同名多份',
   risk: '需检查',
@@ -144,7 +152,7 @@ const statusMap = {
   reserve: '标为备用',
   archive: '已归档',
 }
-const sortNames = { recent: '最近使用', name: '技能名称', updated: '最新维护', entries: '入口数量' }
+const sortNames = { recent: '最近记录', name: '技能名称', updated: '最新维护', entries: '入口数量' }
 function filters() {
   const found = [...new Set(allSkills().flatMap((x) => Object.keys(states(x))))].sort()
   const agents = Object.fromEntries([['', '所有平台'], ...found.map((a) => [a, platform(a)])])
@@ -178,7 +186,7 @@ function row(group) {
   const x = representative(match.length ? match : group)
   const latest = recentFile(group)
   const managed = ['user'].includes(x.scope)
-  const warn = group.some((i) => i.risks.length > 0)
+  const warn = group.some((i) => findings(i,app.agent).length)
   const sub = meta(x).intent ? intentNames[meta(x).intent] : ''
   const suffix = [
     group.length > 1 ? badge(group.length + ' 份') : null,
@@ -197,7 +205,7 @@ function row(group) {
     <button type="button" class="cell-name" aria-label="查看 ${h(title(x))}"${action('detail', detail.id)}>${nameBlock(x, '', { warn, tag: suffix })}</button>
     <div class="cell-purpose"><p title="${h(purpose)}">${h(purpose)}</p>${noMain && other.length ? `<small>${h(other.join(' · '))}</small>` : ''}</div>
     ${platforms.map((a) => `<div class="cell-switch"><span>${platform(a)}</span>${matrixCell(group, a)}</div>`).join('')}
-    <div class="cell-usage">${usageLabel(latest)}</div>
+    <div class="cell-usage">${recentRecord(latest)}</div>
     <div class="end-cell">${ib(meta(x).favorite ? 'Star' : 'Star', meta(x).favorite ? '取消收藏' : '收藏', 'star', x.id, disabled(), meta(x).favorite ? 'starred' : 'star-action')}${ico('ChevronRight', 15, 'chev')}</div>
   </div>`
 }
@@ -221,7 +229,7 @@ function flight(grouped) {
         return `<div class="cell-switch"><span>${platform(a)}</span>${members.length ? fraction : '<span class="dash">—</span>'}</div>`
       })
       .join('')}
-    <div class="cell-usage">${usageLabel(recent)}</div>
+    <div class="cell-usage">${recentRecord(recent)}</div>
     <div class="end-cell">${ico(app.expand ? 'ChevronUp' : 'ChevronDown', 16)}</div>
   </div>`
 }
@@ -247,7 +255,7 @@ function table(groups) {
   return `<div class="skill-table">
     <div class="grid-row table-head">
       ${sort('name', '技能名称')}<span>用途</span>${platforms.map((a) => `<span class="center">${platform(a)}</span>`).join('')}
-      ${sort('recent', '最近使用')}<span></span>
+      ${sort('recent', '最近记录')}<span></span>
     </div>
     ${list.join('')}
     ${shown > app.limit ? `<div class="load-more">${btn('继续显示 · 还有 ' + (shown - app.limit) + ' 项', 'ChevronDown', 'more')}</div>` : ''}
@@ -336,13 +344,12 @@ function auditPage() {
   }
   const shown = rows.filter((r) => app.issueFilter === 'all' || r.kind === app.issueFilter)
   const icons = {
-    risk: 'TriangleAlert',
     different: 'FileDiff',
     copy: 'Copy',
     platform: 'SlidersHorizontal',
     similar: 'GitCompareArrows',
   }
-  const tones = { risk: 'amber', different: 'violet', copy: 'sky', platform: 'teal', similar: 'indigo' }
+  const tones = { different: 'violet', copy: 'sky', platform: 'teal', similar: 'indigo' }
   return (
     header('对照同名版本、配套脚本和平台设置。共享链接已合并，不会自动删除文件。', refreshBtn()) +
     `<div class="card audit"><div class="tabpad">${tabs(filters, app.issueFilter, 'issue-filter')}</div>
@@ -408,31 +415,35 @@ function usagePage() {
   const list = personal()
     .filter((x) => isOn(current(x, a)))
     .sort((x, y) => costs(y, a, current(y, a)) - costs(x, a, current(x, a)))
-  const seen = list.filter((x) => usage(x).evidence?.some((e) => e.agent === a)),
-    older = seen.filter((x) => usage(x).evidence.some((e) => e.agent === a && age(e.last) > 30))
+  const seen = list.map(x => evidenceFor(x, a)).filter(Boolean),
+    older = seen.filter(e => age(e.last) > 30)
   const max = Math.max(1, ...list.map((x) => costs(x, a, current(x, a))))
-  const source = app.db.coverage[a]
+  const status = app.db.coverage[a]?.status
+  const known = count => status === 'ok' ? n(count) : count ? '已知 ' + n(count) : '—'
+  const codex = a === 'codex'
+  const scope = activityScope(a).replace(/。$/, '') + '。'
+    + (codex && seen.length ? '同轮读正文和资料只算 1 轮。' : '') + '没有记录的技能仍可能被使用。'
   return (
-    header('查看个人技能目录的估算开销，以及本机留下的读取和调用记录。', refreshBtn()) +
-    `<div class="card analytics"><div class="list-tools">${tabs(Object.fromEntries(platforms.map((a) => [a, platform(a)])), a, 'analytics')}${t.changed ? badge('含待应用变更', 'warn') : ''}</div>
+    header('按平台查看个人技能的目录估算和本机记录。', refreshBtn() +
+      btn('维护清单', 'ClipboardList', 'page', 'lifecycle', 'primary')) +
+    `<div class="card analytics ${codex ? 'life-codex' : ''}"><div class="list-tools">${tabs(Object.fromEntries(platforms.map((a) => [a, platform(a)])), a, 'analytics')}${t.changed ? badge('含待应用变更', 'warn') : ''}</div>
     <div class="metric-grid">${[
       [n(t.on) + ' / ' + n(t.total), '个人技能已启用'],
-      ['≈ ' + n(t.tokens), '目录 tokens'],
-      [source && source.status === 'ok' ? n(seen.length) : '—', '有本平台记录'],
-      [source && source.status === 'ok' ? n(older.length) : '—', '上次记录超 30 天'],
+      ['≈ ' + n(t.tokens), '目录 Token 估算'],
+      [known(seen.length), '有本平台记录'],
+      [known(older.length), '上次记录超 30 天'],
     ]
       .map(([v, s]) => `<div><strong>${v}</strong><span>${s}</span></div>`)
       .join('')}</div>
-    <div class="analytics-info">${alert((source?.from ? source.from + ' 至 ' + source.to + '。' : '') + (source?.note || 'Gemini CLI 暂无可核实的本地调用统计。') + '。没有记录的技能仍可能被使用。', 'neutral')}</div>
-    <div class="usage-row data-head"><span>已启用技能</span><span>估算目录占用</span><span>本平台记录</span><span>配置</span></div>
+    <div class="analytics-info">${alert(scope, 'neutral')}${codex ? tokenSummary() : ''}</div>
+    <div class="usage-row data-head"><span>已启用技能</span><span>目录估算</span><span>本平台记录</span>${codex ? '<span>评测用量</span>' : ''}<span>配置</span></div>
     ${
       list
         .map((x) => {
-          const number = costs(x, a, current(x, a)),
-            ev = usage(x).evidence?.find((e) => e.agent === a)
+          const number = costs(x, a, current(x, a))
           return `<div class="usage-row" data-open="${x.id}"><button class="cell-name" type="button"${action('detail', x.id)}>${nameBlock(x, '', { size: 'small' })}</button>
-        <div class="bar-wrap"><div class="meter"><div style="width:${(number * 100) / max}%"></div></div><span>${n(number)}</span></div>
-        <div>${ev ? `<span>${ev.type === 'read' ? '读取' : '调用'} ${n(ev.count)} 次</span><small>${h(ev.last)}</small>` : '<small>暂无记录</small>'}</div>
+        <div class="bar-wrap"><div class="meter"><div style="width:${(number * 100) / max}%"></div></div><span>≈ ${n(number)}</span></div>
+        ${activityCell(x, a)}${codex ? tokenCell(x) : ''}
         <div>${matrixCell([x], a)}</div></div>`
         })
         .join('') || empty('ChartNoAxesColumn', '没有已启用的个人技能', '在技能库中查看此平台的配置。')
@@ -506,7 +517,12 @@ export function content() {
     library,
     favorites: library,
     audit: auditPage,
+    health: () => header('上次扫描 '+h(scanned())+' · 查看文件、工具和平台依赖，修改后可重新体检。',
+      btn('重新体检','RefreshCw','recheck',null,'primary')) + healthPage(),
+    evaluation: () => header('用同一模型比较有无技能的表现，或在独立副本里试改并复测。') + evaluationPage(),
     usage: usagePage,
+    lifecycle: () => header('按证据安排下一步。标记只保存在本机，归档保留原文件和开关。',
+      refreshBtn() + btn('使用分析', 'ArrowLeft', 'page', 'usage', 'primary')) + lifecyclePage(),
     scenes: scenesPage,
     rules: rulesPage,
     settings: settingsPage,

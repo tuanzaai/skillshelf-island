@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .discovery import Discovery, _SKILL_FILES, _SKIP, _private
 from .dependencies import declarations
+from .resources import inspect_resources
 
 try:
     import yaml
@@ -34,9 +35,6 @@ _RULE_DESCRIPTIONS = {
     "gemini.md": "Gemini 上下文指令", "copilot-instructions.md": "Copilot 工作指令",
     "codebuddy.md": "CodeBuddy 工作指令",
 }
-_SCRIPT_ROOT = re.compile(
-    r"(?:~|\$HOME|\$\{HOME\})/(\.(?:codex|agents|claude|gemini|cursor|grok)/skills/"
-    r"[a-z0-9_-][a-z0-9._-]{0,99}/scripts)(?=/|[\s'\"\x60]|$)", re.IGNORECASE)
 _REDACT = re.compile(
     r"(?i)\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|"
     r"bearer\s+[a-z0-9._~-]{12,}|(?:api[_-]?key|access[_-]?token|password|secret)"
@@ -187,25 +185,55 @@ def _development(data, meta):
     return {"developmentPlatform": platform, "developmentDay": day}
 
 
-def _skill_metadata(path, text, home, risks):
+def _skill_metadata(path, text, home, risks, budget):
     # Keep the original description for matching, never the instructions themselves.
     found = re.match(r"\A---[ \t]*\r?\n(.*?)^(?:---|\.\.\.)[ \t]*\r?$",
                      text[:MAX_HEADER], re.DOTALL | re.MULTILINE)
     data = _mapping(found[1]) if found else {}
     name, description = _text(data.get("name")), _text(data.get("description"), 2400)
-    valid = bool(name and description and "/" not in name and "\\" not in name)
+    valid = bool(isinstance(data.get("name"), str) and isinstance(data.get("description"), str)
+                 and name and description and "/" not in name and "\\" not in name)
+    diagnostics = []
     if not valid:
         risks.append("文件头缺失、格式错误，或缺少名称和用途")
+        if not found:
+            reason = "文件开头没有找到成对的 --- 标记，或文件头超过读取上限。"
+        elif not data:
+            reason = "文件头为空、格式异常或包含当前解析器不支持的写法。"
+        elif not name or not isinstance(data.get("name"), str) or "/" in name or "\\" in name:
+            reason = "name 为空、不是文本或包含路径分隔符。"
+        else:
+            reason = "description 为空或不是文本。"
+        diagnostics.append(dict(code="header", category="entry", level="problem", title="入口信息不完整",
+                                evidence=reason, hint="核对 SKILL.md 文件头中的名称、用途和缩进。修正后重新体检。"))
+    elif not text[found.end():].strip():
+        diagnostics.append(dict(code="empty", category="entry", level="review", title="技能正文为空",
+                                evidence="只有文件头，没有读到执行说明。", hint="核对是否缺少说明，或这是有意保留的空入口。"))
     meta = data.get("metadata")
     if not isinstance(meta, dict):
         meta = {}
-    title, implicit = _visibility(path.parent, risks)
-    for relative in sorted(set(_SCRIPT_ROOT.findall(text))):
-        if not (home / relative).is_dir():
-            risks.append(f"脚本目录未找到：~/{relative}（静态检查）")
-            if len(risks) >= 5:
-                break
+    visibility = []
+    title, implicit = _visibility(path.parent, visibility)
+    for note in visibility:
+        diagnostics.append(dict(code="policy", category="entry", level="review", title="调用策略待核对",
+                                evidence=note, hint="确认 agents/openai.yaml 可读取，并核对格式和调用设置。", agent="codex"))
+    risks.extend(visibility)
+    checks, resource_issues = inspect_resources(path, text, home, budget)
+    diagnostics.extend(resource_issues)
+    risks.extend(i["title"] + " · " + i["evidence"] for i in resource_issues[:4])
+    requirements = meta.get("requires", data.get("requires"))
+    if requirements == "":
+        requirements = meta
+    if isinstance(requirements, dict):
+        checks["runtime"] = _text(requirements.get("runtime"), 240)
+        checks["environment"] = bool(requirements.get("env"))
+    checks["model"] = _text(data.get("model") or meta.get("model"), 100)
+    if checks["partial"]:
+        diagnostics.append(dict(code="partial", category="resource", level="review", title="部分资源未核对",
+                                evidence="正文、引用数或问题数超过单次静态检查上限。",
+                                hint="已保留核对过的结果。请在原文中确认剩余的资源引用。"))
     return {
+        "checks": checks, "diagnostics": diagnostics,
         **_development(data, meta),
         **declarations(data, meta),
         "name": name or path.parent.name, "displayName": title, "description": description,
@@ -296,7 +324,7 @@ def compare_resources(a, b):
     return {"available": True, "changes": changes}
 
 
-def _record(discovery, real, candidate, body, st, package_budget):
+def _record(discovery, real, candidate, body, st, package_budget, reference_budget):
     folder = real.parent.stat()
     risks = []
     content_hash = hashlib.sha256(body).hexdigest()
@@ -311,7 +339,7 @@ def _record(discovery, real, candidate, body, st, package_budget):
         "disableModelInvocation": False, "allowImplicitInvocation": False,
     }
     if candidate.kind == "skill":
-        meta = _skill_metadata(real, text, discovery.home, risks)
+        meta = _skill_metadata(real, text, discovery.home, risks, reference_budget)
     # A rule may link to the same document as a skill. They have different roles.
     identity = os.fsencode(real) if candidate.kind == "skill" else b"rule\0" + os.fsencode(real)
     record = {
@@ -357,7 +385,7 @@ def scan(home, projects=(), include_plugins=True, *, include_market=False):
     finder = Discovery(home, projects, include_plugins, include_market)
     lock = _lock_entries(finder)
     records, paths = {}, set()
-    bytes_left, package_budget = MAX_BYTES, [MAX_BYTES]
+    bytes_left, package_budget, reference_budget = MAX_BYTES, [MAX_BYTES], [24000]
     for candidate in finder.files():
         path = candidate.path
         if path in paths:
@@ -368,9 +396,11 @@ def scan(home, projects=(), include_plugins=True, *, include_market=False):
         paths.add(path)
         real = finder.resolve(path)
         if real is None:
+            finder.missed(candidate, "link")
             continue
         if candidate.kind == "skill" and real.name.casefold() not in _SKILL_FILES:
             finder.warn(f"技能文件链接指向非 SKILL.md 路径：{path}")
+            finder.missed(candidate, "link")
             continue
         if candidate.kind == "rule" and real.suffix.casefold() not in (".md", ".mdc"):
             finder.warn(f"规则链接指向非 Markdown 文件：{path}")
@@ -379,15 +409,17 @@ def scan(home, projects=(), include_plugins=True, *, include_market=False):
             st = real.stat()
             if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE:
                 finder.warn(f"跳过非普通文件或超过 2 MB 的条目：{path}")
+                finder.missed(candidate, "size")
                 continue
             identity = (candidate.kind, st.st_dev, st.st_ino)
             if identity not in records:
                 body, st = _small_read(real, min(bytes_left, MAX_FILE))
                 bytes_left -= len(body)
-                records[identity] = _record(finder, real, candidate, body, st, package_budget)
+                records[identity] = _record(finder, real, candidate, body, st, package_budget, reference_budget)
             item = records[identity]
         except (OSError, ValueError, RecursionError):
             finder.warn(f"文件不可读或编码异常：{path}")
+            finder.missed(candidate, "read")
             continue
         entry = {"path": str(path), "agents": list(candidate.agents),
                  "link": path != real, "scope": candidate.scope, "project": candidate.project,
@@ -399,9 +431,11 @@ def scan(home, projects=(), include_plugins=True, *, include_market=False):
             item["valid"] = False
             if issue not in item["risks"]:
                 item["risks"].append(issue)
+                item["diagnostics"].append(dict(code="conflict", category="entry", level="problem",
+                    title="同一目录有两份入口", evidence=issue, hint="先确认哪份是有效版本，使用原管理工具处理，避免覆盖文件。"))
     for record in records.values():
         _finalize(record, finder.home, lock)
     return {
-        "items": list(records.values()), "warnings": finder.warnings,
+        "items": list(records.values()), "warnings": finder.warnings, "missedSkills": finder.missed_skills,
         "directories": finder.directories, "projects": [str(p) for p in finder.projects],
     }

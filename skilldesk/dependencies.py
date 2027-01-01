@@ -33,20 +33,36 @@ def declarations(data, meta):
             "requiredTools": _names(requirements.get("bins"), True)}
 
 
-def executables(home, items, demo=False):
+def tool_status(home, items, demo=False):
+    """Resolve explicit command names without starting a binary or reading PATH."""
     names = {name for x in items for name in x.get("requiredTools", [])}
-    result = {}
+    result, reasons = {}, {}
     if demo:
-        return result
+        return result, {name: "sample" for name in names}
     directories = [home/".local/bin", home/".npm-global/bin", home/".bun/bin", home/".cargo/bin",
                    Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin")]
-    for name in sorted(names)[:500]:
+    for index, name in enumerate(sorted(names)):
+        if index >= 500:
+            reasons[name] = "limit"
+            continue
+        found = False
         for folder in directories:
             path = folder / name
-            if path.is_file() and os.access(path, os.X_OK):
-                result[name] = str(path)
-                break
-    return result
+            try:
+                if path.is_file():
+                    found = True
+                    if os.access(path, os.X_OK):
+                        result[name] = str(path)
+                        break
+            except (OSError, RuntimeError):
+                continue
+        if name not in result:
+            reasons[name] = "permission" if found else "missing"
+    return result, reasons
+
+
+def executables(home, items, demo=False):
+    return tool_status(home, items, demo)[0]
 
 
 def impacts(items, states, changes):

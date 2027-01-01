@@ -1,0 +1,96 @@
+/* Codex comparison runs use the existing surface and theme tokens. */
+#evaluation { max-width:1160px; margin:0 auto; font-size:14px; line-height:1.55; overflow-wrap:anywhere; color:var(--copy) }
+#evaluation :is(h3,h4,b,label) { color:var(--ink); font-weight:600 }
+#evaluation h3 { font-size:17px; letter-spacing:-.25px; margin:0 }
+#evaluation h4 { font-size:15px; margin:0 }
+#evaluation .note { margin:12px 0 }
+#evaluation :is(input[type=text], input[type=search],textarea, input:not([type])) {
+  background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:10px;
+  font:400 14px/1.65 var(--sans); padding:10px 12px; min-width:0; width:100%
+}
+#evaluation textarea { display:block; min-height:90px; resize:vertical; margin:10px 0 0 }
+#evaluation .select-wrap { display:flex; min-width:0; max-width:100%; width:100%; flex:1 }
+#evaluation select { text-overflow:ellipsis; width:100%; min-width:0; flex:1; font-size:13px }
+#evaluation small { display:block; color:var(--muted); font-size:12px; margin-top:3px }
+#evaluation :is(.btn,.iconbtn) { flex:none }
+.ev-nav,.ev-head,.ev-end,.ev-footer,.ev-picker,.ev-running,.ev-history button,.ev-summary { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.ev-nav { color:var(--muted); margin-bottom:16px; font-size:13px; min-height:32px; flex-wrap:wrap }
+.ev-nav>span,.ev-nav>div,.ev-ok,.ev-terms,.ev-tabs { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.ev-nav>span { font-weight:580; color:var(--copy) }
+.ev-nav>div { gap:16px }
+.ev-grid { display:grid; grid-template-columns:minmax(0, .94fr) minmax(0,1.25fr); gap:18px; align-items:start }
+.ev-pane,.ev-footer { padding:clamp(18px,2vw,28px); min-width:0 }
+.ev-pane h3+.ev-skill,.ev-picker,.ev-modes,.ev-pick { margin-top:16px }
+.ev-divider { margin:21px 0; border-top:1px solid var(--hair) }
+.ev-path,.ev-hint { margin:8px 0; font-size:13px; color:var(--muted); line-height:1.65 }
+.ev-path { font:12px/1.6 var(--mono) }
+.ev-modes { display:grid; gap:8px; grid-template-columns:1fr 1fr }
+.ev-modes button { text-align:left; padding:12px; border:1px solid var(--border); border-radius:11px; background:var(--surface) }
+.ev-modes button:hover { background:var(--hover) }
+.ev-modes button span { display:block; font-size:12px; margin-top:4px; color:var(--muted) }
+.ev-modes button[aria-pressed=true] { background:var(--primary-soft); border-color:var(--primary-border); box-shadow:inset 0 0 0 1px var(--primary-border) }
+#evaluation .ev-modes [aria-pressed=true] b,.ev-ok { color:var(--primary-text) }
+.ev-pane>.ev-head+.select-wrap { margin-top:12px }
+.ev-fold { font-size:13px; margin:13px 0 0; overflow-wrap:anywhere }
+.ev-fold summary { cursor:pointer; color:var(--primary-text); font-weight:510 }
+#evaluation .ev-fold label { display:block; font-size:13px; margin:12px 0; font-weight:500 }
+#evaluation .ev-fold input { margin-top:7px }
+.ev-files { max-height:180px; overflow:auto; font-family:var(--mono) }
+.ev-files input { margin-right:8px; accent-color:var(--primary) }
+.ev-question { margin:17px 0; padding-top:16px; border-top:1px solid var(--hair) }
+.ev-question .ev-head { min-height:27px }
+.ev-question .ev-fold summary { color:var(--muted) }
+.ev-question .ev-fold summary:hover { color:var(--primary-text) }
+.ev-footer { margin-top:18px; padding-block:16px }
+.ev-confirm { margin-bottom:16px; padding:12px 16px; border-radius:12px; background:var(--subtle); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px }
+.ev-confirm>div,.ev-controls { display:flex; gap:8px; align-items:center }
+.ev-footer .ev-hint { margin:3px 0 0 }
+.ev-running { margin-bottom:14px; width:100%; text-align:left; color:var(--primary-text); padding:15px 18px }
+.ev-loader { display:flex; flex-direction:column; align-items:center; padding:56px; gap:18px; color:var(--muted) }
+#ev-choices { max-height:275px; overflow:auto; margin:10px 0 0 }
+#ev-choices button { display:flex; width:100%; align-items:center; gap:10px; padding:10px 6px; text-align:left; font-size:14px; border-bottom:1px solid var(--hair) }
+#ev-choices button:hover,.ev-history button:hover { background:var(--hover) }
+#ev-choices button>span:last-child { min-width:0 }
+.ev-history button { width:100%; text-align:left; padding:18px 22px; border-bottom:1px solid var(--hair) }
+.ev-history button>span { text-align:right }
+.ev-summary { padding:17px; background:var(--subtle); border-radius:10px; margin:18px 0; flex-wrap:wrap }
+.ev-summary b { font-size:17px }
+.ev-arms,.ev-comparison { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch }
+.ev-arms>div { border-left:3px solid var(--line); padding-left:14px; margin-bottom:17px }
+.ev-arms>div+div { border-color:var(--primary) }
+.ev-send { border-top:1px solid var(--hair); padding:15px 0 0; margin:16px 0 }
+.ev-inputs { margin:14px 0; padding:14px; border:1px solid var(--border); border-radius:12px }
+#evaluation .ev-inputs h4 { margin-top:10px }
+.ev-report>.textbtn { margin:6px 0 }
+.ev-send p,.ev-task,.ev-review p { white-space:pre-wrap; line-height:1.7; margin:8px 0 12px }
+.ev-end { justify-content:flex-end; margin-top:20px; flex-wrap:wrap }
+#evaluation pre { white-space:pre-wrap; word-wrap:break-word; overflow-wrap:anywhere; text-align:left; font:400 14px/1.8 var(--sans); color:var(--ink); margin:15px 0 8px }
+#evaluation .ev-fold pre { background:var(--subtle); padding:15px; font-size:13px; border-radius:9px; max-height:360px; overflow:auto }
+#evaluation progress { accent-color:var(--primary); width:100%; margin:10px 0 }
+.ev-conclusion { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; color:var(--primary-text); background:var(--primary-soft); padding:14px 18px; margin:15px 0; border-radius:10px }
+.ev-tabs { margin:21px 0 15px; padding-top:18px; border-top:1px solid var(--hair) }
+#evaluation .ev-tabs .btn { white-space:normal; height:auto; min-height:32px; max-width:100%; padding:7px 11px }
+.ev-answer { padding:18px; border:1px solid var(--line); border-radius:13px; min-width:0 }
+.ev-answer.supplied { border-color:var(--primary-border) }
+.ev-review { margin:18px 0; padding:18px; background:var(--subtle); border-radius:11px }
+.ev-terms { margin:14px 0 }
+#evaluation .ev-terms .badge { max-width:100%; height:auto; white-space:normal }
+.ev-review .ev-head input { flex:1 }
+@media(max-width:990px) {
+  .ev-grid:not(.ev-comparison,.ev-arms) { grid-template-columns:minmax(0,1fr) }
+}
+@media(max-width:730px) {
+  .ev-grid { grid-template-columns:minmax(0,1fr); gap:12px }
+  .ev-footer,.ev-summary { flex-direction:column; align-items:stretch; gap:10px }
+  .ev-pane { padding:16px }
+  .ev-picker { gap:7px }
+  .ev-answer,.ev-review { padding:13px }
+  .ev-nav { margin-bottom:10px }
+  .ev-head { gap:8px }
+  .ev-modes button { padding:10px }
+  .ev-history button { padding:15px 12px; gap:8px }
+}
+@media(max-width:400px) {
+  .ev-end .btn { width:100% }
+  .ev-picker,.ev-review .ev-head { flex-direction:column; align-items:stretch }
+}

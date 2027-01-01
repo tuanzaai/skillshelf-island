@@ -53,7 +53,15 @@ export const app = {
   limit: 65,
   expand: false,
   issueFilter: 'all',
+  healthScope: 'user',
+  healthFilter: 'all',
+  healthCategory: '',
   analyticsAgent: 'codex',
+  lifecycle: null,
+  lifeFilter: 'all',
+  lifeCategory: '',
+  lifeScope: '',
+  lifeExpanded: new Set(),
   pending: new Map(),
   panel: null,
   panelTab: 'info',
@@ -67,6 +75,8 @@ export const get = (id) => app.index.get(id)
 export const meta = (x) => app.db.annotations[x.id] || {}
 export const usage = (x) => app.db.usage[x.id] || {}
 export const states = (x) => app.db.states[x.id] || {}
+export const findings = (x, agent = '') => (app.db.health[x.id] || [])
+  .filter(i => !agent || !i.agent || i.agent === agent)
 export const platform = (k) => agentNames[k] || k
 export const isOn = (mode) => ['on', 'manual', 'name-only'].includes(mode)
 export const today = () => localDay(new Date())
@@ -236,13 +246,19 @@ export function delta(changes) {
     return n + costs(x, c.agent, c.after || c.state) - costs(x, c.agent, c.before || states(x)[c.agent].state)
   }, 0)
 }
+export const evidenceFor = (x, agent) => usage(x).evidence?.find(e => e.agent === agent)
+const recentDate = (x) => app.agent ? evidenceFor(x, app.agent)?.last : usage(x).last
 export const sortRecent = (group) =>
   group
-    .map((x) => usage(x).last || '')
+    .map((x) => recentDate(x) || '')
     .sort()
     .at(-1) || ''
-export const recentFile = (group) =>
-  group.find((x) => usage(x).last && usage(x).last === sortRecent(group)) || group[0]
+export function recentFile(group) {
+  const last = sortRecent(group)
+  return group.find(x => last && recentDate(x) === last)
+    || group.find(x => app.agent ? evidenceFor(x, app.agent) : usage(x).count)
+    || group[0]
+}
 export function representative(group) {
   return group.find((x) => meta(x).favorite) || group.find((x) => meta(x).alias) || group[0]
 }
@@ -255,11 +271,11 @@ export function matchesStatus(x, agent, status) {
     case 'off':
       return modes.includes('off')
     case 'idle':
-      return age(usage(x).last) > 30
+      return age(agent ? evidenceFor(x, agent)?.last : usage(x).last) > 30
     case 'unknown':
-      return !usage(x).count
+      return agent ? !evidenceFor(x, agent) : !usage(x).count
     case 'risk':
-      return x.risks.length > 0 || modes.some((x) => ['broken', 'unknown', 'shadowed'].includes(x))
+      return findings(x, agent).length > 0
     case 'favorite':
       return meta(x).favorite
     case 'manual':
@@ -303,7 +319,6 @@ export const issueKinds = {
   different: '版本差异',
   copy: '相同副本',
   platform: '平台开关',
-  risk: '兼容性',
   similar: '相似用途',
 }
 export function packageState(group) {
@@ -340,14 +355,6 @@ export function issues() {
         }[state],
       )
     }
-    for (const x of g) {
-      if (x.risks.length) add('risk', [x], x.risks.join(' · '))
-      const broken = Object.entries(states(x)).filter(([, s]) =>
-        ['broken', 'unknown', 'shadowed'].includes(s.state),
-      )
-      if (broken.length && !x.risks.length)
-        add('risk', [x], broken.map(([k, s]) => platform(k) + ' ' + s.reason).join(' · '))
-    }
     const modes = g
       .flatMap((x) => Object.entries(states(x)))
       .filter(([, s]) => s.state === 'off' || isOn(s.state))
@@ -368,7 +375,8 @@ export function sceneChanges(scene) {
     missing = []
   for (const [a, ids] of Object.entries(scene.targets)) {
     const available = writable(a)
-    const chosen = new Set(ids)
+    const temporary = app.db.temporary?.[a]?.members || []
+    const chosen = new Set([...ids, ...temporary.map((m) => m.id)])
     for (const id of ids)
       if (!available.some((x) => x.id === id)) missing.push(platform(a) + ' · ' + (scene.labels[id] || id))
     for (const x of available) {
@@ -379,11 +387,11 @@ export function sceneChanges(scene) {
   }
   return { changes, missing }
 }
-export function recipes() {
+export function recipes(agent = 'codex') {
   const list = [
-    ['产品与评测', 'ClipboardList', 'codex', (x) => ['product-prd', 'model-eval'].includes(x.name)],
-    ['内容创作', 'Feather', 'codex', (x) => /headline|xhs|wechat|writing|writer|copywriting/i.test(x.name)],
-    ['飞书办公', 'Layers3', 'codex', (x) => isLark(x)],
+    ['产品与评测', 'ClipboardList', agent, (x) => ['product-prd', 'model-eval'].includes(x.name)],
+    ['内容创作', 'Feather', agent, (x) => /headline|xhs|wechat|writing|writer|copywriting/i.test(x.name)],
+    ['飞书办公', 'Layers3', agent, (x) => isLark(x)],
   ]
   return list
     .map(([name, icon, a, matches], i) => {
@@ -392,5 +400,5 @@ export function recipes() {
         .map((x) => x.id)
       return { name, icon, id: 'starter' + i, targets: { [a]: ids }, preset: true }
     })
-    .filter((x) => x.targets.codex.length > 0)
+    .filter((x) => x.targets[agent].length > 0)
 }

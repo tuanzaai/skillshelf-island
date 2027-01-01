@@ -1,6 +1,6 @@
 """Local product state. The only component allowed to touch agent settings is Switchboard."""
 import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import difflib
 import fcntl
 import hashlib
@@ -15,9 +15,12 @@ import threading
 import time
 
 from .insights import analyze
-from .dependencies import executables, impacts
+from .dependencies import tool_status, impacts
+from .health import diagnose
 from .scan import scan, _small_read, _REDACT, compare_resources
 from .switches import Switchboard
+from .temporary import additions, removals
+from .verify import client_list, compare
 
 CONTROLLABLE = ("codex", "claude", "gemini")
 MAX_PREVIEW = 240_000
@@ -113,6 +116,7 @@ class Catalog:
         self.demo, self.read_only = demo, read_only
         self.lock = threading.RLock()
         self.cache = None
+        self.evaluations = None
         self.by_id = {}
         self.file = self.data / "library.json"
         self.file_digest = None
@@ -141,6 +145,8 @@ class Catalog:
                 self.read_only = True
         self.board = Switchboard(self.home, self.data)
         self.pending = None
+        self.verifying = threading.Lock()
+        self.selected_folder = ""
 
     def validate_settings(self, values, existing=False):
         if not isinstance(values, dict):
@@ -210,12 +216,15 @@ class Catalog:
         result = scan(self.home, [Path(p) for p in s["projects"]], s["plugins"], include_market=s["market"])
         items = result["items"]
         states = self.board.states(items)
+        tools, self.missing_tools = tool_status(self.home, items, self.demo)
+        self.file_findings = {i["id"]: i.pop("diagnostics") for i in items if "diagnostics" in i}
+        health = diagnose(items, states, self.file_findings, self.missing_tools)
         analysis = analyze(self.home, items, states, include_activity=s["activity"])
         warnings = result["warnings"] + analysis.pop("warnings", [])
         if self.initial_error:
             warnings.insert(0, self.initial_error)
         self.cache = {**result, **analysis, "states": states, "warnings": warnings,
-                      "tools": executables(self.home, items, self.demo),
+                      "tools": tools, "health": health,
                       "scannedAt": now(), "elapsed": round(time.monotonic() - start, 2),
                       "revision": secrets.token_urlsafe(14)}
         self.by_id = {i["id"]: i for i in items}
@@ -225,11 +234,13 @@ class Catalog:
         history_error = ""
         try:
             history = self.board.history()
+            temporary = self.board.temporary()
         except (OSError, ValueError):
-            history = []
+            history, temporary = [], {}
             history_error = "无法安全读取本地备份。请检查备份目录和权限后重新扫描。"
         return {"settings": self.settings, "annotations": self.annotations, "scenes": self.scenes,
                 "dismissed": self.dismissed, "history": history, "historyError": history_error,
+                "temporary": temporary,
                 "demo": self.demo, "readOnly": self.read_only, "home": str(self.home),
                 "dataDir": str(self.data), "native": sys.platform == "darwin" and not self.demo}
 
@@ -237,6 +248,21 @@ class Catalog:
         if self.cache is None:
             self.refresh()
         return {**self.cache, **self._meta()}
+
+    def _sync(self, committed=False):
+        """Reread switches on open without rescanning every project or history DB."""
+        previous = self.settings
+        self._reload_preferences()
+        if not self.cache or self.settings != previous:
+            self.refresh()
+        else:
+            states = self.board.states(self.cache["items"])
+            if committed or states != self.cache["states"]:
+                health = diagnose(self.cache["items"], states, self.file_findings, self.missing_tools)
+                self.cache = {**self.cache, "revision": secrets.token_urlsafe(14),
+                              "states": states, "health": health}
+                self.pending = None
+        return self.snapshot()
 
     def _item(self, ident):
         item = self.by_id.get(_check_id(ident))
@@ -279,7 +305,25 @@ class Catalog:
         if not isinstance(patch, dict):
             raise ValueError("填写信息的格式无效。")
         previous = dict(self.annotations.get(key, {}))
-        for field in ("alias", "purpose", "origin", "started", "note", "intent", "tags"):
+        if "later" in patch:
+            if _flag(patch["later"]):
+                previous["laterUntil"] = (date.today() + timedelta(days=7)).isoformat()
+            else:
+                previous.pop("laterUntil", None)
+        if "undoIntent" in patch:
+            if (patch["undoIntent"] is not True or "intent" in patch
+                    or "previousIntent" not in previous):
+                raise ValueError("没有可以撤销的使用计划，请刷新清单。")
+            previous["intent"] = previous.pop("previousIntent")
+        if "intent" in patch:
+            intent = _short(patch["intent"])
+            if intent != previous.get("intent", ""):
+                if _flag(patch.get("rememberIntent", False)):
+                    previous["previousIntent"] = previous.get("intent", "")
+                else:
+                    previous.pop("previousIntent", None)
+            previous["intent"] = intent
+        for field in ("alias", "purpose", "origin", "started", "note", "tags"):
             if field in patch:
                 previous[field] = _short(patch[field], 1000 if field == "note" else 160)
         if "favorite" in patch:
@@ -354,6 +398,8 @@ class Catalog:
         return clean
 
     def _dispatch(self, action, data):
+        if action == "sync":
+            return self._sync()
         if action == "refresh":
             self._reload_preferences()
             self.refresh()
@@ -361,6 +407,9 @@ class Catalog:
             return self.snapshot()
         if self.cache is None:
             self.refresh()
+        if action == "lifecycle":
+            from .lifecycle import overview
+            return overview(self)
         if action == "detail":
             item = self._item(data.get("id"))
             p = self._check_file(item)
@@ -377,7 +426,8 @@ class Catalog:
             result = subprocess.run(["/usr/bin/osascript", "-e",
                 'POSIX path of (choose folder with prompt "选择含 Skill 或规则的项目目录")'],
                 capture_output=True, timeout=180)
-            return {"path": result.stdout.decode().strip() if result.returncode == 0 else ""}
+            self.selected_folder = result.stdout.decode().strip() if result.returncode == 0 else ""
+            return {"path": self.selected_folder}
         if self.read_only:
             raise ValueError("只读模式下不能修改。")
         if action == "settings":
@@ -404,8 +454,27 @@ class Catalog:
             return self._meta()
         if data.get("revision") != self.cache["revision"]:
             raise ValueError("扫描结果已更新，请刷新页面并重新确认。")
-        if action == "preview":
-            changes = self._changes(data)
+        if action in ("preview", "temporary-start", "temporary-end", "temporary-keep"):
+            session = None
+            if action == "preview":
+                changes = self._changes(data)
+            else:
+                agent = data.get("agent")
+                if agent not in CONTROLLABLE:
+                    raise ValueError("请选择支持的客户端。")
+                if action == "temporary-start":
+                    changes, session = additions(self.cache["items"], self.cache["states"], agent,
+                                                 self._item(data.get("id")))
+                else:
+                    active = self.board.temporary().get(agent)
+                    if not active or active["id"] != data.get("id"):
+                        raise ValueError("临时记录已变化，请重新读取。")
+                    if action == "temporary-keep":
+                        if data.get("confirm") is not True:
+                            raise ValueError("请确认保留当前设置。")
+                        self.board.keep_temporary(agent, active["id"])
+                        return self._sync(committed=True)
+                    changes, session = removals(self.cache["items"], self.cache["states"], active)
             # Prevent an old view of the *other* enabled entries from making a scene
             # or its dependency summary misleading when a client has edited its file.
             actual = self.board.states(self.cache["items"])
@@ -413,8 +482,11 @@ class Catalog:
                 if any(before.get(agent) != actual.get(key, {}).get(agent)
                        for key, before in self.cache["states"].items()):
                     raise ValueError("个人配置或入口已变化，请重新扫描后再预览。")
-            preview = self.board.preview(self.cache["items"], changes)
-            preview["impacts"] = impacts(self.cache["items"], actual, changes)
+            warnings = impacts(self.cache["items"], actual, changes)
+            if session and warnings:
+                raise ValueError("会影响仍在使用的依赖 " + warnings[0]["dependency"] + "，请先核对或保留当前设置。")
+            preview = self.board.preview(self.cache["items"], changes, session)
+            preview["impacts"] = warnings
             self.pending = (preview["token"], copy.deepcopy(changes))
             return preview
         if action == "apply":
@@ -430,11 +502,53 @@ class Catalog:
             self.board.undo(_short(data.get("id"), 160))
         else:
             raise ValueError("不支持此项操作。")
-        self.cache = None
-        return self.snapshot()
+        return self._sync(committed=True)
+
+    def _verify(self, data):
+        agent = data.get("agent")
+        if agent not in CONTROLLABLE:
+            raise ValueError("不支持此客户端。")
+        if not self.verifying.acquire(blocking=False):
+            raise ValueError("已有一项清单核对正在进行，请稍后再试。")
+        try:
+            with self.lock:
+                snapshot = self._sync()
+                if data.get("revision") != snapshot["revision"]:
+                    raise ValueError("个人配置已变化，请刷新并再次核对。")
+                project = None
+                raw = _short(data.get("project", ""), 2048)
+                if raw:
+                    paths = {entry["project"] for item in snapshot["items"] for entry in item["entries"]
+                             if entry["scope"] == "project" and entry.get("project")}
+                    if self.selected_folder and not self.demo:
+                        paths.add(self.selected_folder)
+                    if agent != "codex" or raw not in paths:
+                        raise ValueError("请选择扫描过的 Codex 项目或通过系统选择文件夹。")
+                    checked = self.validate_settings({"projects": [raw]})["projects"][0]
+                    project = Path(checked)
+                    if not project.is_dir():
+                        raise ValueError("找不到所选的项目文件夹。")
+            # Do not block other views while a CLI initializes.
+            records, errors = client_list(agent, self.home, project)
+            with self.lock:
+                if self._sync()["revision"] != snapshot["revision"]:
+                    raise ValueError("核对期间内容已变，请刷新后重试。")
+            return {**compare(agent, snapshot, records, errors), "checkedAt": now(),
+                    "project": str(project or ""), "revision": snapshot["revision"]}
+        finally:
+            self.verifying.release()
 
     def request(self, action, data):
         if not isinstance(data, dict):
             raise ValueError("请求内容格式不正确。")
+        if action.startswith("eval-"):
+            # An evaluation can run for minutes. Never hold the catalog's lock while waiting for Codex.
+            with self.lock:
+                if self.evaluations is None:
+                    from .evaluation import Evaluations
+                    self.evaluations = Evaluations(self)
+            return self.evaluations.request(action, data)
+        if action == "verify":
+            return self._verify(data)
         with self.lock:
             return self._dispatch(action, data)

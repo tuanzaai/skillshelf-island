@@ -27,6 +27,11 @@ WEB = HERE / "web"
 DEFAULT_PORT = 47321
 HOST = "127.0.0.1"
 STATIC = {
+    "lifecycle.js": "text/javascript",
+    "maintenance.js": "text/javascript", "maintenance.css": "text/css",
+    "evaluation.js": "text/javascript", "evaluation.css": "text/css",
+    "health.js": "text/javascript", "health.css": "text/css",
+    "island.css": "text/css", "island.js": "text/javascript", "transport.js": "text/javascript",
     "app.js": "text/javascript", "library.js": "text/javascript", "ui.js": "text/javascript",
     "views.js": "text/javascript", "panels.js": "text/javascript",
     "base.css": "text/css", "pages.css": "text/css", "panels.css": "text/css",
@@ -107,9 +112,10 @@ class Request(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/health":
             return self._json(200, {"app": "SkillShelf", "id": self.server.instance})
-        if path in {"/", "/demo", "/index.html"}:
-            scope = "sample" if path == "/demo" or "live" not in self.server.catalogs else "live"
-            html = ((WEB / "index.html").read_text("utf-8")
+        if path in {"/", "/demo", "/index.html", "/island", "/demo/island"}:
+            scope = "sample" if path.startswith("/demo") or "live" not in self.server.catalogs else "live"
+            page = "island.html" if path.endswith("/island") else "index.html"
+            html = ((WEB / page).read_text("utf-8")
                     .replace("@SESSION@", self.server.tokens[scope])
                     .replace("@SCOPE@", scope)
                     .replace("@LIVE@", "1" if "live" in self.server.catalogs else "0")
@@ -223,6 +229,10 @@ def main():
                 server.serve_forever()
             except KeyboardInterrupt:
                 print("\nSkillShelf 已停止。")
+            finally:
+                for catalog in server.catalogs.values():
+                    if catalog.evaluations:
+                        catalog.evaluations.close()
 
 
 if __name__ == "__main__":

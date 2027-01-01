@@ -144,6 +144,7 @@ class Discovery:
         self.include_plugins = include_plugins
         self.include_market = include_market
         self.warnings = []
+        self.missed_skills = []
         self.directories = 0
         self.projects = []
         self.roots = [self.home]
@@ -170,6 +171,22 @@ class Discovery:
             self.warnings.append(str(message)[:400])
         elif len(self.warnings) == MAX_WARNINGS:
             self.warnings.append("还有更多扫描提示，请缩小扫描范围后重试。")
+
+    def missed(self, candidate, code):
+        """Keep a separate, bounded list for entries without a readable manifest."""
+        if candidate.kind != "skill" or len(self.missed_skills) >= MAX_WARNINGS:
+            return
+        path = candidate.path
+        self.missed_skills.append({
+            "scope": candidate.scope, "agents": list(candidate.agents), "code": code,
+            "path": str(path), "name": path.parent.name if path.name.casefold() in _SKILL_FILES else path.name,
+        })
+
+    def _missed_directory(self, path, root, scope, agents, code):
+        if scope == "project":
+            guess = _project_entry(root, path / "SKILL.md", False)
+            scope, agents = guess.scope, guess.agents
+        self.missed(Candidate(path, scope, agents), code)
 
     def resolve(self, path, *, optional=False):
         """Reject loops, secret directories, and links escaping allowed locations."""
@@ -234,6 +251,8 @@ class Discovery:
                     nodes = sorted(islice(stream, MAX_PER_DIRECTORY + 1), key=lambda x: x.name)
             except OSError:
                 self.warn(f"目录不可读：{directory}")
+                if directory.parent.name == "skills" and not rules:
+                    self._missed_directory(directory, root, scope, agents, "read")
                 continue
             if len(nodes) > MAX_PER_DIRECTORY:
                 self.warn(f"目录内容过多，仅处理前 {MAX_PER_DIRECTORY} 项：{directory}")
@@ -283,12 +302,19 @@ class Discovery:
                         if key in _SKILL_FILES or (directory.name != "skills" and key != "skills"):
                             continue
                         target = self.resolve(directory / node.name)
+                        if directory.name == "skills" and not rules and not target:
+                            # Preserve the observed entry path only, never its external destination.
+                            self._missed_directory(directory / node.name, root, scope, agents, "link")
                         if not target or not target.is_dir():
                             continue
                         if _is_under(directory.resolve(), target):
                             self.warn(f"已跳过循环链接：{directory / node.name}")
+                            if directory.name == "skills" and not rules:
+                                self._missed_directory(directory / node.name, root, scope, agents, "link")
                             continue
                         if key != "skills" and not any((target / name).is_file() for name in ("SKILL.md", "SKILL.md.disabled")):
+                            if not rules:
+                                self._missed_directory(directory / node.name, root, scope, agents, "manifest")
                             continue
                     elif not node.is_dir(follow_symlinks=False):
                         continue

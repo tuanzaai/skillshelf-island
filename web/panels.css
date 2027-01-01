@@ -780,3 +780,52 @@ dialog::backdrop {
     overflow: visible;
   }
 }
+
+.life-turns {
+  margin-top: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.life-value p {
+  color: var(--copy);
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 5px 0;
+}
+.life-value > .life-actions {
+  margin: 8px 0;
+  gap: 8px 15px;
+}
+.life-report {
+  margin: 10px 0;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--subtle);
+}
+.life-report .badge {
+  white-space: normal;
+  max-width: 100%;
+}
+.life-report .textbtn {
+  margin-left: auto;
+}
+.life-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+}
+.life-reference code {
+  min-width: 0;
+  flex: 1 1 155px;
+  overflow-wrap: anywhere;
+}
+.life-references summary {
+  color: var(--primary-text);
+  padding-bottom: 3px;
+}
+.evidence + .fine {
+  margin-top: 10px;
+}

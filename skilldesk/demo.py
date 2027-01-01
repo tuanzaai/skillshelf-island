@@ -1,10 +1,35 @@
 """Isolated, reset-on-exit sample library for testing switches without touching a real agent."""
 import json
 import os
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .catalog import Catalog
+
+
+def _sample_reads(home):
+    """Exercise the same read-only query as a normal library, using only demo files."""
+    db = home / ".codex/thread_history_1.sqlite"
+    db.touch(mode=0o600, exist_ok=False)
+    prd = "~/.agents/skills/product-prd/"
+    rows = [
+        ("a", 6, [prd + "SKILL.md"]),
+        ("b", 4, [prd + "SKILL.md", "~/.claude/skills/product-prd/references/brief.md",
+                  prd + "references/product.md"]),
+        ("c", 2, [prd + "references/brief.md"]),
+        ("d", 1, ["~/.agents/skills/model-eval/templates/checklist.txt"]),
+        ("e", 40, ["~/.codex/skills/review-notes/SKILL.md"]),
+    ]
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE thread_items(item_type, turn_id, created_at_ms, item_json)")
+        for turn, age, paths in rows:
+            record = {"exitCode": 0, "status": "completed",
+                      "commandActions": [{"type": "read", "path": path} for path in paths]}
+            conn.execute("INSERT INTO thread_items VALUES ('commandExecution', ?, ?, ?)",
+                         (turn, int((time.time() - age * 86400) * 1000), json.dumps(record)))
+        conn.commit()
 
 
 def create_demo(root, read_only=False):
@@ -40,6 +65,10 @@ def create_demo(root, read_only=False):
         folder = f"{folders[where]}/{key}"
         version = "1.2" if where == "claude" and key == "archive" else "1.0"
         missing = "\n请运行 ~/.codex/skills/archive/scripts/index.py" if key == "archive" and where == "shared" else ""
+        if key == "review-notes":
+            # The script exists here, but the original instructions still name the old install.
+            missing = "\n请运行 `python3 ~/.agents/skills/review-notes/scripts/outline.py` 整理访谈。"
+            write(folder + "/scripts/outline.py", "# Example resource for the local path check.\n")
         required = '  requires:\n    skills: ["lark-shared"]\n' if key == "lark-doc" else ""
         path = write(folder + "/SKILL.md",
                      f'---\nname: {key}\ndescription: {purpose}\nmetadata:\n  version: "{version}"\n'
@@ -49,7 +78,17 @@ def create_demo(root, read_only=False):
         os.utime(path, (stamp, stamp))
     for key in ("product-prd", "model-eval", "lark-doc"):
         (home / ".claude/skills" / key).symlink_to(home / ".agents/skills" / key, target_is_directory=True)
-    write(".codex/config.toml", '[[skills.config]]\npath = ' +
+    write(".agents/skills/product-prd/references/brief.md", "# 示例需求\n记录目标、限制和验收条件。\n")
+    write(".agents/skills/product-prd/references/product.md", "# 示例评审\n逐项核对需求、范围和依赖。\n")
+    write(".agents/skills/model-eval/templates/checklist.txt", "示例核对项：一致性、完整性。\n")
+    _sample_reads(home)
+    # A trusted, isolated workspace for reproducing the same-name project case.
+    workspace = home / "Projects/Workbench"
+    (workspace / ".git").mkdir()
+    write("Projects/Workbench/.agents/skills/product-prd/SKILL.md",
+          "---\nname: product-prd\ndescription: 仅用于示例项目的 PRD 检查清单。\n---\n# 项目版 PRD\n")
+    write(".codex/config.toml", '[projects.' + json.dumps(str(workspace.resolve())) +
+          ']\ntrust_level = "trusted"\n\n[[skills.config]]\npath = ' +
           json.dumps(str(home / ".agents/skills/archive/SKILL.md")) + '\nenabled = false\n')
     write(".gemini/settings.json", '{"skills":{"disabled":["ai-headline-guide"]}}')
     write(".claude/settings.json", '{"skillOverrides":{"browser-pilot":"user-invocable-only"}}')

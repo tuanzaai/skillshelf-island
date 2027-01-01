@@ -1,8 +1,12 @@
+import { api, channel } from './transport.js'
+import { enterEvaluation, evaluationAction } from './evaluation.js'
+import { hasCopyEdits } from './maintenance.js'
 import {
   app,
   get,
   install,
   meta,
+  today,
   platform,
   platforms,
   states,
@@ -14,6 +18,7 @@ import {
   sceneChanges,
   writable,
   queryMatches,
+  findings,
   shortPath,
   isLark,
   enabledMode,
@@ -38,8 +43,6 @@ import {
 } from './panels.js'
 
 const html = document.documentElement
-const scope = html.dataset.scope
-const token = $('meta[name=session]').content
 const panel = $('#panel'),
   modal = $('#modal')
 let activeDetail = null,
@@ -49,23 +52,36 @@ let activeDetail = null,
   requestSerial = 0,
   continuation = null
 
-async function api(action, data = {}) {
-  let response
+const evidencePage = () => ['usage', 'lifecycle'].includes(app.page)
+let evidenceRequest = 0
+
+// A report may change independently of a scan (review, cancellation, replacement).
+// Never let a late response overwrite a newer library or an in-progress edit.
+async function loadEvidence() {
+  const request = ++evidenceRequest, snapshot = app.db
+  let result
   try {
-    response = await fetch(`/api/${scope}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-SkillShelf': token },
-      body: JSON.stringify(data),
-      credentials: 'omit',
-      cache: 'no-store',
-    })
-  } catch {
-    throw Error('本地服务连接中断。请重新打开启动脚本，再载入页面。')
+    result = await api('lifecycle')
+    if (result.revision !== snapshot.revision)
+      result = { error: '清单已变化，请重新扫描后查看依据。' }
+  } catch (error) {
+    result = { error: error.message || '暂时无法读取本机报告。' }
   }
-  const value = await response.json()
-  if (!response.ok) throw Error(value.error || '操作未完成，请重新扫描。')
-  return value
+  if (request !== evidenceRequest || snapshot !== app.db) return
+  app.lifecycle = result
+  if (evidencePage()) {
+    if (document.activeElement?.id === 'query') inputRender('query', renderMain)
+    else renderMain()
+  }
+  if (app.panel && app.panelTab === 'info') panelRender()
 }
+
+function installSnapshot(snapshot) {
+  install(snapshot)
+  app.lifecycle = null
+  if (evidencePage()) loadEvidence()
+}
+
 function toast(message, fail = false) {
   clearTimeout(toasting)
   const node = $('#toast')
@@ -155,24 +171,42 @@ function closePanel() {
 function panelRender(keep = true) {
   if (!app.panel) return
   const top = keep ? $('.drawer-scroller', panel)?.scrollTop || 0 : 0
+  const readingFiles = keep && !!$('details.life-references[open]', panel)
   hideToast()
   panel.innerHTML = drawer(get(app.panel), activeDetail)
+  const files = $('details.life-references', panel)
+  if (readingFiles && files) files.open = true
   $('.drawer-scroller', panel).scrollTop = top
+  if (app.focusLine) $('#source-hit', panel)?.scrollIntoView({ block:'center' })
 }
-function openDetail(id, tab = 'info') {
+function focusReferences() {
+  const files = $('details.life-references', panel)
+  if (files) {
+    files.open = true
+    $('summary', files)?.focus({ preventScroll: true })
+    files.scrollIntoView({ block: 'center' })
+  }
+}
+function openDetail(id, tab = 'info', showReferences = false) {
   if (!get(id)) throw Error('该技能已移走，请重新扫描。')
   const serial = ++requestSerial
   app.panel = id
+  app.focusLine = null
   app.panelTab = tab
   activeDetail = null
+  if (!evidencePage()) app.lifecycle = null
   panelRender(false)
   if (!panel.open) panel.showModal()
+  if (showReferences) focusReferences()
+  if (get(id).kind === 'skill' && !evidencePage()) loadEvidence()
   api('detail', { id })
     .catch((e) => ({ error: e.message }))
     .then((data) => {
       if (serial !== requestSerial || app.panel !== id) return
       activeDetail = data
       if (['info', 'raw'].includes(app.panelTab)) panelRender()
+      if (showReferences && app.panelTab === 'info' && $('details.life-references[open]', panel))
+        focusReferences()
     })
 }
 function resetFilter() {
@@ -187,9 +221,16 @@ function resetFilter() {
     limit: 65,
     expand: false,
     filters: false,
+    healthScope: 'user',
+    healthFilter: 'all',
+    healthCategory: '',
+    lifeFilter: 'all',
+    lifeCategory: '',
+    lifeScope: '',
+    lifeExpanded: new Set(),
   })
 }
-function go(page) {
+function go(page, skill='', extra='') {
   if (!pages[page]) return
   closeModal()
   closePanel()
@@ -200,13 +241,27 @@ function go(page) {
     if (page === 'library') app.scope = 'user'
   }
   app.page = page
+  if(page==='evaluation')enterEvaluation(skill,extra)
+  if (evidencePage()) {
+    if (page === 'usage' && platforms.includes(extra)) app.analyticsAgent = extra
+    app.lifecycle = null
+    loadEvidence()
+  }
   if (location.hash !== '#' + page) history.pushState({}, '', '#' + page)
   render()
   window.scrollTo(0, 0)
+  if (evidencePage() && skill) openLinkedSkill(skill)
 }
 window.addEventListener('popstate', () => {
-  if (app.db) go(pages[location.hash.slice(1)] ? location.hash.slice(1) : 'library')
+  const [page, skill, extra] = location.hash.slice(1).split('/')
+  if (app.db && (page === 'usage' || page === 'lifecycle') && (skill || extra))
+    history.replaceState({}, '', '#' + page)
+  if (app.db) go(Object.hasOwn(pages, page) ? page : 'library', skill, extra)
 })
+function openLinkedSkill(skill) {
+  if (get(skill)?.kind === 'skill') openDetail(skill, app.page === 'health' ? 'health' : 'info')
+  else toast('该入口已移走，请核对最新清单。')
+}
 function withCleanDraft(fn) {
   if (!app.pending.size) return fn()
   continuation = fn
@@ -222,7 +277,7 @@ async function load(action = 'library', data = {}) {
   const snapshot = await api(action, data)
   closeModal()
   closePanel()
-  install(snapshot)
+  installSnapshot(snapshot)
   render()
 }
 async function patch(action, data) {
@@ -241,7 +296,7 @@ async function applyChanges() {
   const snapshot = await api('apply', { revision: app.db.revision, token, confirm: true })
   closeModal()
   closePanel()
-  install(snapshot)
+  installSnapshot(snapshot)
   render()
   showModal(finishDialog(changes))
 }
@@ -334,6 +389,9 @@ function inputRender(id, fn) {
   }
 }
 async function handle(action, id, el) {
+  if(action==='evaluate')return go('evaluation',id)
+  if(action==='maintain')return go('evaluation','maintain',id)
+  if(action.startsWith('ev-'))return evaluationAction(action,id)
   const x = get(id),
     a = el.dataset.agent
   switch (action) {
@@ -369,6 +427,26 @@ async function handle(action, id, el) {
         await load('refresh')
         toast(`扫描完成，共 ${app.db.items.length} 份文件 · ${app.db.elapsed} 秒`)
       })
+    case 'recheck':
+      return withCleanDraft(async () => {
+        const previous = x ? findings(x).length : null
+        await load('refresh')
+        if (id && get(id)) {
+          openDetail(id,'health')
+          const count = findings(get(id)).length
+          toast(count ? '已重新体检，当前有 '+count+' 项发现' : previous ? '复查完成，之前的问题已排除' : '本地检查未见异常')
+        } else {
+          toast(id ? '原入口已移走，请核对最新清单。' : '体检完成，已更新本地结果。')
+        }
+      })
+    case 'health-reset':
+      resetFilter()
+      renderMain()
+      break
+    case 'health-filter':
+      app.healthFilter=id
+      filterUpdate()
+      break
     case 'agent':
       app.scope = 'user'
       app.source = ''
@@ -380,6 +458,34 @@ async function handle(action, id, el) {
       app.analyticsAgent = id
       renderMain()
       break
+    case 'life-refresh':
+      return loadEvidence()
+    case 'life-expand':
+      if (!app.lifeExpanded.delete(id)) app.lifeExpanded.add(id)
+      renderMain()
+      $('.life-stack[data-id="' + CSS.escape(id) + '"]')?.focus({preventScroll: true})
+      break
+    case 'life-filter':
+      app.lifeFilter = id
+      filterUpdate()
+      break
+    case 'life-report':
+      return go('evaluation', 'report', id)
+    case 'life-references':
+      return openDetail(id, 'info', true)
+    case 'life-intent':
+    case 'life-later': {
+      const undo = el.dataset.intent === 'undo'
+      const value = action === 'life-later'
+        ? { later: !(meta(x).laterUntil > today()) }
+        : undo ? { undoIntent: true } : { intent: el.dataset.intent, rememberIntent: true }
+      await patch('annotate', { id, value })
+      if (panel.open && app.panelTab === 'info') panelRender()
+      toast(action === 'life-later'
+        ? value.later ? '已推迟到 ' + meta(x).laterUntil + '，可在「稍后再看」恢复' : '已恢复查看'
+        : undo ? '已撤销上次标记' : '已更新使用计划，文件和开关保持原样')
+      break
+    }
     case 'issue-filter':
       app.issueFilter = id
       renderMain()
@@ -442,7 +548,16 @@ async function handle(action, id, el) {
     case 'detail':
       openDetail(id)
       break
+    case 'health-detail':
+      openDetail(id,'health')
+      break
+    case 'source-line':
+      app.focusLine=Number(id)
+      app.panelTab='raw'
+      panelRender(false)
+      break
     case 'panel-tab':
+      app.focusLine=null
       app.panelTab = id
       panelRender(false)
       break
@@ -623,6 +738,15 @@ document.addEventListener('click', (e) => {
 })
 document.addEventListener('change', (e) => {
   const el = e.target
+  if (el.id === 'lifeCategory' || el.id === 'lifeScope') {
+    app[el.id] = el.value
+    filterUpdate()
+  }
+  if (el.id === 'healthScope' || el.id === 'healthCategory') {
+    app[el.id]=el.value
+    app.healthFilter='all'
+    filterUpdate()
+  }
   if (el.id === 'agentFilter') {
     app.agent = el.value
     filterUpdate()
@@ -632,7 +756,7 @@ document.addEventListener('change', (e) => {
     filterUpdate()
   }
   if (el.id === 'detail-file') {
-    openDetail(el.value)
+    openDetail(el.value,app.panelTab==='health'?'health':'info')
   }
   if (el.id === 'sourceFilter') {
     app.source = el.value
@@ -742,19 +866,42 @@ for (const node of [panel, modal]) {
   })
 }
 window.addEventListener('beforeunload', (e) => {
-  if (app.pending.size) {
+  if (app.pending.size || hasCopyEdits()) {
     e.preventDefault()
     e.returnValue = true
   }
 })
+channel?.addEventListener('message', async e => {
+  if (e.data === 'evaluation' && app.db && (evidencePage() || app.panelTab === 'info' && panel.open))
+    return loadEvidence()
+  if (e.data!=='changed' || !app.db) return
+  // Never throw away a draft if the user is working in the other window.
+  const dirty=()=>busy || modal.open || panel.open || app.pending.size || app.projectDraft
+  if (dirty()) return toast('快捷面板已更新。请保留当前草稿，完成后重新扫描。')
+  try {
+    const latest=await api('library')
+    if (!dirty()) { installSnapshot(latest); render() }
+  } catch (error) { toast(error.message, true) }
+})
 async function start() {
   try {
-    const page = location.hash.slice(1)
+    const [page,skill,agent] = location.hash.slice(1).split('/')
     app.page = Object.hasOwn(pages, page) ? page : 'library'
-    install(await api('library'))
+    if (page === 'usage' && platforms.includes(agent)) app.analyticsAgent = agent
+    installSnapshot(await api('library'))
+    if (app.page==='evaluation') {
+      enterEvaluation(skill,agent)
+      if(skill)history.replaceState({},'','#evaluation')
+    }
+    const linked = page==='health' && get(skill)?.kind==='skill'
+    if (linked && platforms.includes(agent) && states(get(skill))[agent]) app.agent=agent
     render()
     $('#startup').hidden = true
     $('.layout').hidden = false
+    if ((page === 'health' || evidencePage()) && (skill || agent)) {
+      history.replaceState({}, '', '#' + page)
+      if (skill) openLinkedSkill(skill)
+    }
   } catch (e) {
     $('#startup').innerHTML =
       `<img src="/mark.svg" width="46" height="46" alt=""><b>无法打开技能库</b><span>${h(e.message)}</span>${btn('重新载入', 'RefreshCw', 'reload', null, 'primary')}`

@@ -84,22 +84,26 @@ def _personal(config, item):
     if agent == "gemini":
         skills = doc.get("skills", {})
         if not doc.get("admin", {}).get("skills", {}).get("enabled", True):
-            return _state("off", "Gemini CLI 的管理员设置已禁用 Skills。")
+            return {**_state("off", "管理员设置已禁用所有 Skills。"), "configurationUnavailable": True}
         if not skills.get("enabled", True):
-            return _state("off", "Gemini CLI 已关闭整个 Skills 功能。")
+            return {**_state("off", "已关闭整个 Skills 功能。"), "configurationUnavailable": True}
         if name.lower() in config.disabled:
             return _state("off", "列入了 Gemini CLI 的禁用名单。", ("on", "off"))
         return _state("on", "个人设置未禁用此名称。", ("on", "off"))
     denied = doc.get("permissions", {}).get("deny", [])
-    if any(rule.strip() in {"Skill", "Skill(*)", f"Skill({name})", f"Skill({name} *)",
+    if any(rule.strip() in {"Skill", "Skill(*)"} for rule in denied):
+        return {**_state("unknown", "权限规则限制了所有 Skill 调用，请在 /permissions 核对。"),
+                "configurationUnavailable": True}
+    if any(rule.strip() in {f"Skill({name})", f"Skill({name} *)",
                             f"Skill(skill:{name})"} for rule in denied):
-        return _state("unknown", "Claude Code 的权限规则限制了调用，请先在 /permissions 核对。")
+        return {**_state("unknown", "Claude Code 的权限规则限制了调用，请先在 /permissions 核对。"),
+                "restriction": "policy"}
     overrides = doc.get("skillOverrides", {})
     mode = {v: k for k, v in CLAUDE_MODES.items()}[overrides.get(name, "on")]
     manual = item.get("disableModelInvocation", False)
     user = item.get("userInvocable", True)
     if not user and (manual or mode == "manual"):
-        return _state("off", "文件限制手动调用，自动调用也已关闭。")
+        return {**_state("off", "文件限制手动调用，自动调用也已关闭。"), "restriction": "invocation"}
     if manual and mode != "off":
         mode = "manual"
     if manual:
@@ -132,7 +136,7 @@ def _status(home, item, agent, configs, index):
         return _state("unknown", "Skill 名称异常，暂时无法切换。")
     config = configs[agent]
     if config.error:
-        return _state("unknown", config.error)
+        return {**_state("unknown", config.error), "configurationUnavailable": True}
     try:
         for path in paths:
             if not _valid_entry(home, agent, path) or not path.samefile(item["path"]):
@@ -243,7 +247,7 @@ class Switchboard:
         with self._lock:
             return _settings(self.home, items)[1]
 
-    def _plan(self, items, changes):
+    def _plan(self, items, changes, session=None):
         if not isinstance(changes, list) or not 1 <= len(changes) <= 5000:
             raise ValueError("请选择要切换的 Skill。")
         configs, states = _settings(self.home, items)
@@ -281,22 +285,49 @@ class Switchboard:
             versions.append(_stamp(item, agent))
         if not rows:
             raise ValueError("所选状态与当前配置一致，无需应用。")
+        live = self.temporary()
+        for agent in edits:
+            active = live.get(agent)
+            if session and session["agent"] == agent:
+                if session["action"] == "start":
+                    if active:
+                        raise ValueError("请先结束该平台已有的临时使用。")
+                    affected = {m["id"] for m in session["members"] if m["added"]}
+                else:
+                    if not active or active["id"] != session["start"]:
+                        raise ValueError("临时记录已变化，请重新扫描。")
+                    affected = {m["id"] for m in active["members"] if m["added"]}
+                if len(edits) != 1 or affected != {r["id"] for r in rows}:
+                    raise ValueError(STALE)
+            elif active and any((m["id"], agent) in seen for m in active["members"]):
+                raise ValueError("该入口正用于临时任务，请先在快捷面板结束临时使用。")
         before = {a: configs[a].original for a in edits}
         after = {a: configs[a].render(values) for a, values in edits.items()}
+        # In the absence of intervening changes restore the exact bytes, including
+        # comments and an originally absent settings file. Otherwise patch only our keys.
+        if session and session["action"] == "end":
+            agent = session["agent"]
+            folder, original = next(pair for pair in self._records() if pair[1]["id"] == session["start"])
+            old = original["files"][agent]
+            if before[agent].digest == old["after"]:
+                previous = File(read(folder / agent).data, old["mode"])
+                if previous.digest != old["before"]:
+                    raise ValueError("临时使用的备份已损坏，已停止恢复。")
+                after[agent] = previous
         warnings = list(dict.fromkeys(row["note"] for row in rows))
-        payload = [rows, versions, {a: (before[a].digest, after[a].digest) for a in edits}]
+        payload = [rows, versions, session, {a: (before[a].digest, after[a].digest) for a in edits}]
         signature = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).digest()
         return {"changes": rows, "warnings": warnings}, signature, before, after
 
-    def preview(self, items, changes):
+    def preview(self, items, changes, session=None):
         with self._lock:
-            result, signature, _, _ = self._plan(items, changes)
+            result, signature, _, _ = self._plan(items, changes, session)
             now = time.monotonic()
             self._pending = {k: v for k, v in self._pending.items() if v[0] > now}
             if len(self._pending) >= 32:
                 self._pending.pop(next(iter(self._pending)))
             token = secrets.token_urlsafe(32)
-            self._pending[token] = (now + 600, signature)
+            self._pending[token] = (now + 600, signature, session)
             return {**result, "token": token}
 
     @contextmanager
@@ -328,7 +359,8 @@ class Switchboard:
             if not pending or pending[0] <= time.monotonic():
                 raise ValueError("预览已过期，请再次预览。")
             with self._transaction():
-                result, signature, before, after = self._plan(items, changes)
+                session = pending[2]
+                result, signature, before, after = self._plan(items, changes, session)
                 if signature != pending[1]:
                     raise ValueError(STALE)
                 key = f"{time.time_ns()}-{secrets.token_hex(6)}"
@@ -346,6 +378,8 @@ class Switchboard:
                     "files": files, "version": 2,
                     "details": [{k: row[k] for k in _DETAIL_FIELDS} for row in result["changes"]],
                 }
+                if session:
+                    meta["temporary"] = session
                 replace(folder / "meta.json", File(), File(json.dumps(meta, ensure_ascii=False).encode()))
                 try:
                     _write_batch(self.paths, before, after, folder / "committed")
@@ -384,8 +418,25 @@ class Switchboard:
                 for file in meta["files"].values():
                     if not (isinstance(file["mode"], int) and 0 <= file["mode"] <= 0o777
                             and re.fullmatch(r"[a-f0-9]{64}|absent", file["before"])
-                            and re.fullmatch(r"[a-f0-9]{64}", file["after"])):
+                            and re.fullmatch(r"[a-f0-9]{64}|absent", file["after"])):
                         raise ValueError
+                session = meta.get("temporary")
+                if session is not None:
+                    if (not isinstance(session, dict) or session["agent"] not in meta["files"]
+                            or session["action"] not in ("start", "end") or len(meta["files"]) != 1):
+                        raise ValueError
+                    if session["action"] == "end":
+                        if not _BACKUP_ID.fullmatch(session["start"]):
+                            raise ValueError
+                    else:
+                        members = session["members"]
+                        if not isinstance(members, list) or not members:
+                            raise ValueError
+                        for member in members:
+                            if (not isinstance(member, dict) or not isinstance(member["id"], str)
+                                    or not isinstance(member["name"], str) or not isinstance(member["hash"], str)
+                                    or type(member["added"]) is not bool or member["mode"] not in CLAUDE_MODES):
+                                raise ValueError
                 if "details" in meta:
                     if not isinstance(meta["details"], list) or len(meta["details"]) != meta["count"]:
                         raise ValueError
@@ -397,6 +448,30 @@ class Switchboard:
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError("本地备份记录不完整，无法安全撤销。") from None
             yield directory, meta
+
+    def temporary(self):
+        """Rebuild open sessions from committed transactions, including undo and restart."""
+        with self._lock:
+            opened, ended = {}, set()
+            for folder, meta in self._records():
+                task = meta.get("temporary")
+                if (not task or read(folder / "committed").data is None
+                        or read(folder / "undone").data is not None):
+                    continue
+                if task["action"] == "end":
+                    ended.add(task["start"])
+                elif meta["id"] not in ended and read(folder / "kept").data is None:
+                    opened[task["agent"]] = {**task, "id": meta["id"], "time": meta["time"]}
+            return opened
+
+    def keep_temporary(self, agent, start):
+        """Dismiss an active session without writing any platform settings."""
+        with self._lock, self._transaction():
+            active = self.temporary().get(agent)
+            if not active or active["id"] != start:
+                raise ValueError("临时记录已变化，请重新读取。")
+            replace(self.root / start / "kept", File(), File(b"1"))
+            self._pending.clear()
 
     def _restore_plan(self, directory, meta):
         before, restore = {}, {}

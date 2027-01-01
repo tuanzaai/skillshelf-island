@@ -1263,11 +1263,6 @@ button.fraction:hover {
     gap: 6px 7px;
     line-height: 1.5;
   }
-  .usage-row {
-    gap: 12px;
-    padding-inline: 16px;
-    grid-template-columns: 1.5fr 0.6fr 1fr 44px;
-  }
   .usage-row .meter {
     display: none;
   }
@@ -1276,14 +1271,6 @@ button.fraction:hover {
   }
   .usage-row .bar-wrap span {
     min-width: 0;
-  }
-  .usage-row.data-head > span:nth-child(2) {
-    font-size: 0;
-    text-align: center;
-  }
-  .usage-row.data-head > span:nth-child(2):after {
-    content: 'Tokens';
-    font-size: 11px;
   }
   .line-item {
     padding: 16px;
@@ -1447,20 +1434,8 @@ button.fraction:hover {
     font-size: 11px;
     margin-left: 4px;
   }
-  .usage-row {
-    grid-template-columns: minmax(0, 1.6fr) 48px 70px 36px;
-    gap: 6px;
-    padding-inline: 11px;
-    font-size: 11px;
-  }
-  .usage-row .name-line b {
-    font-size: 12px;
-  }
   .usage-row .tile {
     display: none;
-  }
-  .usage-row small {
-    font-size: 10px;
   }
   .date-text {
     display: none;
@@ -1513,5 +1488,182 @@ button.fraction:hover {
   }
   .name-line b {
     font-size: 13px;
+  }
+}
+
+/* Keep directory estimates, file activity and model receipts in distinct columns. */
+.life-codex .usage-row {
+  grid-template-columns: minmax(0, 1.7fr) minmax(70px, 1fr) minmax(163px, 1.5fr) minmax(100px, 1fr) 48px;
+  column-gap: clamp(12px, 1.6vw, 28px);
+}
+.life-event,
+.life-amount,
+.life-tokens {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.life-tokens {
+  padding-top: 14px;
+}
+.life-tokens .row-title {
+  gap: 6px 15px;
+}
+.life-tokens .row-title span {
+  color: var(--copy);
+  font-weight: 500;
+}
+.life-event .textbtn {
+  min-height: 28px;
+  font-size: 12px;
+}
+.life-tokens .textbtn,
+.life-queue .results .textbtn {
+  margin-left: auto;
+}
+.life-stack {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  border-top: 1px solid var(--hair);
+  padding: 16px 21px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.life-stack:is(:hover,[aria-expanded=true]) {
+  background: var(--subtle);
+}
+.life-stack small {
+  display: block;
+  margin-top: 4px;
+}
+.life-stack > span:last-child {
+  color: var(--primary-text);
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.life-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) 206px;
+  align-items: start;
+  gap: 24px;
+  border-top: 1px solid var(--hair);
+  padding: 18px 21px;
+  overflow-wrap: anywhere;
+}
+.life-name button {
+  text-align: left;
+  font-weight: 600;
+}
+.life-name button:hover {
+  color: var(--primary-text);
+}
+.life-name small {
+  display: block;
+  margin-top: 5px;
+}
+.life-why {
+  font-size: 13px;
+}
+.life-why p {
+  color: var(--copy);
+  margin-top: 4px;
+  line-height: 1.7;
+}
+.life-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.life-options .life-actions {
+  justify-content: flex-end;
+}
+.life-options .textbtn {
+  margin-right: 6px;
+  min-height: 34px;
+}
+.life-options details[open] {
+  width: 100%;
+  text-align: right;
+}
+.life-options summary {
+  color: var(--primary-text);
+}
+@media (max-width: 760px) {
+  .analytics .usage-row {
+    grid-template-columns: minmax(0, 1fr) auto 40px;
+    gap: 6px 14px;
+    padding-inline: 15px;
+  }
+  .analytics .usage-row > :last-child {
+    grid-row: 1;
+    grid-column: 3;
+    justify-self: end;
+  }
+  .analytics .usage-row small {
+    font-size: 12px;
+  }
+  .analytics .usage-row.data-head > span:nth-child(2):after {
+    content: ' Token';
+  }
+  .analytics .usage-row.data-head > span:nth-child(3),
+  .life-codex .usage-row.data-head > span:nth-child(4) {
+    display: none;
+  }
+  .life-event,
+  .life-amount {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+    gap: 0 10px;
+    color: var(--copy);
+    font-size: 12px;
+  }
+  .life-amount:before {
+    content: '评测';
+    color: var(--muted);
+  }
+  .life-event .textbtn {
+    min-height: 34px;
+  }
+  .life-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 16px;
+  }
+  .life-options .life-actions {
+    justify-content: flex-start;
+  }
+  .life-options details[open] {
+    text-align: left;
+  }
+  .life-actions .btn.small,
+  .life-actions .textbtn {
+    min-height: 36px;
+  }
+  .life-queue .tabs {
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .life-queue .results {
+    padding-inline: 16px;
+  }
+  .life-queue .tools {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+  }
+  .life-queue :is(select, .search) {
+    width: 100%;
+  }
+  .life-queue .search {
+    grid-column: 1 / -1;
+  }
+  .life-stack {
+    gap: 8px;
+    padding: 14px 16px;
   }
 }

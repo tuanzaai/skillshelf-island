@@ -4,7 +4,6 @@ import {
   title,
   meta,
   states,
-  usage,
   groupFor,
   scopes,
   stateNames,
@@ -24,13 +23,15 @@ import {
   packageState,
   description,
   intentNames,
-  kinds,
   today,
   isPersonal,
   totals,
   isLark,
   larkDocs,
+  findings,
 } from './library.js'
+import { healthDetail, enablingWarnings } from './health.js'
+import { activityDetail, valueDetail } from './lifecycle.js'
 import {
   h,
   n,
@@ -79,7 +80,7 @@ function detailState(x) {
       const estimated = costs(x, a, value)
       return `<div class="agent-detail">
       <div class="inline">${logo(a, 20)}<strong>${h(platform(a))}</strong>${change ? badge('待应用', 'warn') : ''}
-      ${estimated ? `<small>≈ ${estimated} tokens</small>` : ''}</div>
+      ${estimated ? `<small>目录 ≈ ${estimated} Token</small>` : ''}</div>
       ${s.writable && !app.db.readOnly ? `<label class="select-wrap"><select aria-label="${h(platform(a))} 调用方式" data-mode="${h(a)}" data-id="${x.id}">${options(Object.fromEntries(s.options.map((s) => [s, stateNames[s]])), value)}</select>${ico('ChevronDown', 14)}</label>` : badge(stateNames[value] || '未知', isOn(value) ? 'accent' : '')}
       <small class="span">${h((change ? '当前配置 · ' : '') + s.reason)}</small>
     </div>`
@@ -113,19 +114,13 @@ function requirements(x) {
   )
 }
 function detailInfo(x, result) {
+  const problems = findings(x,app.page==='health' && states(x)[app.agent] ? app.agent : '')
   const m = meta(x),
-    u = usage(x),
     isSkill = x.kind === 'skill'
   const peers = groupFor(x)
   const infoDate = result?.git || {}
   const dev =
     m.started || x.developmentDay || (infoDate.first ? '最早提交于 ' + infoDate.first.slice(0, 10) : '')
-  const evidence = (u.evidence || [])
-    .map(
-      (e) =>
-        `<div class="evidence"><div class="row-title">${logo(e.agent, 17)}${h(platform(e.agent))} · ${h(kinds[e.type])} ${n(e.count)} 次<span>${h(e.last || '日期未知')}</span></div><p>${h(e.note)}</p></div>`,
-    )
-    .join('')
   return `${
     peers.length > 1
       ? `<div class="version-switch">
@@ -140,10 +135,14 @@ function detailInfo(x, result) {
     ${m.purpose ? `<p class="description"><b>用途</b>　${h(m.purpose)}</p>` : ''}
     <p class="description">${h(x.description || '暂无用途说明')}</p>
     ${x.compatibility ? `<p class="compat">兼容要求　${h(x.compatibility)}</p>` : ''}
-    ${x.risks.map((r) => alert(r)).join('')}</div>
+    ${isSkill && x.valid && !app.db.readOnly ? `<div class="ev-terms">${link('用 Codex 对照评测','evaluate',x.id,'FlaskConical')}
+      ${link('维护这份技能','maintain',x.id,'Copy')}</div>` : ''}
+    ${problems.length?`<div class="health-info">${alert(problems[0].title)}
+      ${link('查看体检 · '+problems.length+' 项','panel-tab','health','ChevronRight')}</div>`:''}</div>
+    ${isSkill ? valueDetail(x) : ''}
     ${section(isSkill ? '平台状态' : '适用平台', detailState(x), isSkill ? link('状态说明', 'explain', '', 'CircleHelp') : '')}
     ${requirements(x)}
-    ${isSkill ? section('使用记录', evidence || `<p class="muted">${app.db.settings.activity ? '没有找到可归属的记录，暂时无法判断是否使用过。' : '已关闭本地使用统计。'}</p>`) : ''}
+    ${isSkill ? section('使用记录', activityDetail(x)) : ''}
     ${section(
       '文件与来源',
       `${pathLine(x.path)}<dl>
@@ -217,25 +216,32 @@ function editView(x) {
     <div class="form-footer">${btn('返回概览', null, 'panel-tab', 'info')}<button type="submit" class="btn primary" ${disabled()}>${ico('Check', 16)}保存标记</button></div>
   </form>`
 }
+function sourceText(text) {
+  if (!app.focusLine) return h(text)
+  const lines = text.split(/\r?\n/)
+  if (app.focusLine>lines.length) return alert('目标行超出预览，请查看原文件。')+h(text)
+  return lines.map((s,i) => i+1===app.focusLine ? `<mark id="source-hit">${h(s)}</mark>` : h(s)).join('\n')
+}
 export function drawer(x, result) {
   const m = meta(x),
     group = groupFor(x)
   const options = {
     info: '概览',
+    ...(x.kind==='skill'?{health:'体检'}:{}),
     versions: '路径与版本' + (group.length > 1 ? ' ' + group.length : ''),
     raw: '原文',
   }
   if (x.kind === 'skill') options.edit = '标记'
   const raw =
     result?.body !== undefined
-      ? `${result.truncated ? alert('只显示原文的前 24 万个字符。') : ''}<pre class="raw">${h(result.body)}</pre>`
+      ? `${result.truncated ? alert('只显示原文的前 24 万个字符。') : ''}<pre class="raw">${sourceText(result.body)}</pre>`
       : result?.error
         ? alert(result.error)
         : '<p class="muted">正在读取原文…</p>'
   return `<div class="panel-top"><div class="drawer-title">${tile(x, 'large')}<div class="grow"><h2 id="drawer-title">${h(title(x))}</h2><small>${h(x.name === title(x) ? scopes[x.scope] : x.name)}</small></div>
     ${x.kind === 'skill' ? ib('Star', m.favorite ? '取消收藏' : '收藏', 'star', x.id, disabled(), m.favorite ? 'starred' : '') : ''}${ib('X', '关闭详情', 'close-panel')}</div>
     ${tabs(options, app.panelTab, 'panel-tab')}</div>
-    <div class="drawer-scroller">${app.panelTab === 'edit' ? editView(x) : app.panelTab === 'versions' ? versionView(x) : app.panelTab === 'raw' ? raw : detailInfo(x, result)}</div>
+    <div class="drawer-scroller">${app.panelTab === 'health' ? healthDetail(x) : app.panelTab === 'edit' ? editView(x) : app.panelTab === 'versions' ? versionView(x) : app.panelTab === 'raw' ? raw : detailInfo(x, result)}</div>
     ${app.pending.size ? `<div class="drawer-footer"><span>${app.pending.size} 项待应用</span>${btn('预览变更', 'ArrowRight', 'preview', null, 'primary')}</div>` : ''}`
 }
 export function diffDialog(a, b, result) {
@@ -280,7 +286,7 @@ export function explainDialog() {
       `<div class="explainer"><p><b>已启用 / 关闭</b> 按个人配置判断。项目策略、客户端版本和已打开的会话可能影响实际效果。</p>
     <p><b>仅手动</b> 保留手动调用。<b>仅名称</b> Claude Code 只在目录列出名称，仍可能调用。点进详情可以调整调用方式。</p>
     <p><b>${ico('CircleCheck', 15)} 发现入口</b> 仅发现文件，无法确定当前是否加载。<b>—</b> 未发现此平台的安装入口。其他平台详情可在「路径与版本」查看。</p>
-    <p><b>最近使用</b> Codex 成功读取文件的轮数，或 Claude Code 按名称统计的调用次数。多份文件显示最新一份的记录。暂无记录的技能也可能用过。</p>
+    <p><b>最近记录</b> Codex 成功读取正文或资料的轮数，同轮只计一次。Claude Code 按名称统计调用次数。多份文件显示最近有记录的一份。暂无记录的技能也可能用过。</p>
     <p><b>目录估算</b> ${h(app.db.method)}</p>
     <p><b>常用、备用、归档</b> 只记录个人计划，不改变平台设置。开关需经预览确认才会写入。</p></div>`,
     ) +
@@ -409,6 +415,7 @@ function previewAfter(a) {
 export function previewDialog(result) {
   const total = delta(result.changes),
     off = result.changes.filter((c) => c.after === 'off').length
+  const warning=enablingWarnings(result.changes)
   const blocks = platforms
     .map((a) => {
       const rows = result.changes.filter((c) => c.agent === a)
@@ -439,6 +446,7 @@ export function previewDialog(result) {
     body(`<div class="preview-summary"><b>${result.changes.length} 项变更</b><span>关闭 ${off} 项</span><span>启用或调整 ${result.changes.length - off} 项</span><strong>≈ ${total > 0 ? '+' : ''}${n(total)} tokens</strong></div>
     ${app.db.demo ? alert('演示操作只写入临时样本。', 'neutral', 'FlaskConical') : alert('备份保存在本机，可能包含原配置中的密钥。应用后可在「变更记录」撤销。', 'neutral', 'ShieldCheck')}
     ${(result.impacts || []).map((item) => alert(platform(item.agent) + ' 的 ' + item.dependency + ' ' + item.reason + '，' + item.users.slice(0, 4).join('、') + (item.users.length > 4 ? ' 等 ' + item.users.length + ' 项' : '') + '声明依赖它。请核对是否需要保留。', 'warn', 'TriangleAlert')).join('')}
+    ${warning?alert(warning):''}
     ${blocks}<p class="fine">目录估算为各平台变化量之和，未计入正文、插件、系统规则或缓存。预览 10 分钟内有效。</p>`) +
     modalFoot(
       btn(app.db.demo ? '确认应用到演示库' : '确认应用到本机', 'Check', 'apply', null, 'primary'),
